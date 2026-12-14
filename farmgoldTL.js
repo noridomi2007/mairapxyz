@@ -8,6 +8,9 @@ const MINECRAFT_VERSION = "26.1.2";
 const USERNAME = "Noridomi2k7";
 const PASSWORD = "8866802007";
 
+// Lệnh quay về khi bị chết
+const DEATH_HOME_COMMAND = "/home tuonglai";
+
 // Thời gian nhấn giữ mỗi phím di chuyển (0.7 giây = 700ms)
 const MOVE_HOLD_MS = 700;
 const MOVE_GAP_MS = 200;
@@ -15,11 +18,10 @@ const MOVE_GAP_MS = 200;
 // Chu kỳ di chuyển 4 hướng: 1 phút (60000ms)
 const CYCLE_INTERVAL_MS = 60 * 1000;
 
-// Chu kỳ kiểm tra số stack vàng: 2 phút (600000ms)
-const GOLD_CHECK_INTERVAL_MS = 2 * 60 * 1000;
+// Chu kỳ kiểm tra số stack vàng: 5 phút (300000ms)
+const GOLD_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 // Nếu muốn bot mở thêm kho /pv để đếm vàng, điền vào mảng này, ví dụ: ["/pv 1", "/pv 2", "/pv 3"]
-// Để trống [] nếu chỉ muốn đếm trong túi đồ (phím E) của nhân vật
 const CHECK_PV_COMMANDS = [];
 
 // Ô tay cầm phụ (Off-hand) trong túi đồ người chơi luôn là Slot 45
@@ -68,7 +70,6 @@ function formatStackText(totalCount) {
   return `${stacks} stack + ${remainder} (${totalCount})`;
 }
 
-// Đếm số lượng từng loại vàng trong 1 danh sách slots (từ startSlot đến endSlot - 1)
 function countGoldInSlots(slots, startSlot, endSlot) {
   const counts = {};
   let totalAllGold = 0;
@@ -144,7 +145,6 @@ function createBot() {
   let isMoving = false;
   let isCheckingGold = false;
 
-  // Bấm vào ô tay cầm phụ (Slot 45) rồi bấm lại để cưỡi thú cưỡi
   async function equipAndMountOffhand() {
     if (!bot || !bot.inventory) return;
 
@@ -170,11 +170,9 @@ function createBot() {
     }
   }
 
-  // Kiểm tra số stack vàng trong túi đồ (và các kho /pv nếu có cấu hình)
   async function checkGoldInventory() {
     if (!bot || !bot.inventory || isCheckingGold) return;
 
-    // Nếu đang di chuyển thì chờ di chuyển xong hẳn rồi mới kiểm tra
     while (isMoving && bot) {
       await sleep(300);
     }
@@ -182,11 +180,9 @@ function createBot() {
 
     isCheckingGold = true;
     try {
-      // 1. Đếm vàng trong túi đồ trên người (Slot 9 -> 45, gồm 27 ô túi + 9 ô hotbar + ô tay phụ)
       const invResult = countGoldInSlots(bot.inventory.slots, 9, 46);
       log(`[KIỂM TRA VÀNG - TÚI ĐỒ] ${buildGoldReportString(invResult.counts)}`);
 
-      // 2. Nếu có cấu hình mở kho /pv trong CHECK_PV_COMMANDS -> mở từng kho đếm vàng rồi đóng lại
       if (CHECK_PV_COMMANDS.length > 0) {
         const grandTotals = { ...invResult.counts };
 
@@ -205,7 +201,7 @@ function createBot() {
             continue;
           }
 
-          await sleep(500); // Chờ vật phẩm trong kho tải đầy đủ
+          await sleep(500);
           const vaultEndSlot = typeof win.inventoryStart === "number" ? win.inventoryStart : 54;
           const pvResult = countGoldInSlots(win.slots, 0, vaultEndSlot);
 
@@ -228,7 +224,6 @@ function createBot() {
     }
   }
 
-  // Nhấn giữ 1 hướng trong đúng 0.7 giây rồi nhả ra
   async function holdDirection(controlName, label) {
     if (!bot) return;
     log(`[DI CHUYỂN] Nhấn giữ ${label} (${MOVE_HOLD_MS / 1000}s)...`);
@@ -239,7 +234,6 @@ function createBot() {
     await sleep(MOVE_GAP_MS);
   }
 
-  // Chuỗi 4 hướng: Trái -> Phải -> Tới -> Lùi
   async function runMovementCycle() {
     if (!bot || !bot.entity || isMoving || isCheckingGold) return;
     isMoving = true;
@@ -259,7 +253,6 @@ function createBot() {
     }
   }
 
-  // Khởi động quy trình chính
   async function startMainWorkflow() {
     if (hasStartedWorkflow || !bot) return;
     hasStartedWorkflow = true;
@@ -269,26 +262,22 @@ function createBot() {
 
     await equipAndMountOffhand();
 
-    // Kiểm tra số stack vàng lần đầu sau 1.5 giây để bạn nắm số liệu ban đầu
     const firstGoldTimer = setTimeout(() => {
       checkGoldInventory();
     }, 1500);
     timers.push(firstGoldTimer);
 
-    // Chạy chu kỳ di chuyển đầu tiên sau 3 giây
     const firstMoveTimer = setTimeout(() => {
       runMovementCycle();
     }, 3000);
     timers.push(firstMoveTimer);
 
-    // Lặp lại di chuyển mỗi 1 phút
     if (!moveInterval) {
       moveInterval = setInterval(() => {
         runMovementCycle();
       }, CYCLE_INTERVAL_MS);
     }
 
-    // Lặp lại kiểm tra số stack vàng mỗi 10 phút
     if (!goldCheckInterval) {
       goldCheckInterval = setInterval(() => {
         checkGoldInventory();
@@ -343,18 +332,26 @@ function createBot() {
     }
   });
 
-  // 3. Nếu chết -> Tự hồi sinh và bấm lại ô tay phụ để cưỡi lại thú cưỡi
+  // 3. Nếu chết -> Tự hồi sinh -> Chờ 3s gửi /home tuonglai -> Chờ 3s bấm lại ô tay phụ để cưỡi thú
   bot.on("death", () => {
-    log("Bot bị chết! Đang hồi sinh và sẽ cưỡi lại thú cưỡi...");
+    log(`Bot bị chết! Đang hồi sinh và chuẩn bị quay về ${DEATH_HOME_COMMAND}...`);
     if (bot) bot.clearControlStates();
     try {
       bot.respawn();
     } catch (e) {}
 
-    const remountTimer = setTimeout(() => {
-      equipAndMountOffhand();
-    }, 3500);
-    timers.push(remountTimer);
+    const homeTimer = setTimeout(() => {
+      if (bot) {
+        bot.chat(DEATH_HOME_COMMAND);
+        log(`[AUTO-HOME] Đã gửi lệnh: ${DEATH_HOME_COMMAND}`);
+
+        const remountTimer = setTimeout(() => {
+          equipAndMountOffhand();
+        }, 3000);
+        timers.push(remountTimer);
+      }
+    }, 3000);
+    timers.push(homeTimer);
   });
 
   // 4. Tự động kết nối lại sau 7 giây nếu bị văng
