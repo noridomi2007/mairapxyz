@@ -18,8 +18,15 @@ const MOVE_GAP_MS = 200;
 // Chu kỳ di chuyển 4 hướng: 1 phút (60000ms)
 const CYCLE_INTERVAL_MS = 60 * 1000;
 
-// Chu kỳ kiểm tra số stack vàng: 5 phút (300000ms)
+// Chu kỳ kiểm tra và in số stack vàng: 5 phút (300000ms)
 const GOLD_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+// Cấu hình tự động /doivang khi túi đồ đầy vàng
+const EXCHANGE_GOLD_COMMAND = "/doivang";
+const EXCHANGE_GOLD_SLOT = 14; // Hàng 2, cột 6: Quy Đổi [100.000.000 vàng]
+const EXCHANGE_CLICK_TIMES = 2; // Bấm chuột trái 2 lần
+const MIN_FREE_SLOTS_TO_EXCHANGE = 0; // Còn trống <= 2 ô trong 36 ô túi đồ thì đổi vàng
+const MIN_GOLD_COUNT_TO_EXCHANGE = 1000; // Tối thiểu có 1000 vàng mới gọi /doivang
 
 // Nếu muốn bot mở thêm kho /pv để đếm vàng, điền vào mảng này, ví dụ: ["/pv 1", "/pv 2", "/pv 3"]
 const CHECK_PV_COMMANDS = [];
@@ -53,7 +60,7 @@ function clearAllTimers() {
   }
 }
 
-// ==================== BỘ ĐẾM STACK VÀNG ====================
+// ==================== BỘ ĐẾM STACK VÀNG & KIỂM TRA TÚI ĐỒ ====================
 
 const GOLD_ITEM_LABELS = {
   gold_block: "Khối vàng",
@@ -68,6 +75,17 @@ function formatStackText(totalCount) {
   const remainder = totalCount % 64;
   if (remainder === 0) return `${stacks} stack (${totalCount})`;
   return `${stacks} stack + ${remainder} (${totalCount})`;
+}
+
+function getEmptyInventorySlots(botInstance) {
+  if (!botInstance || !botInstance.inventory || !botInstance.inventory.slots) return 36;
+  let emptyCount = 0;
+  for (let slot = 9; slot <= 44; slot++) {
+    if (!botInstance.inventory.slots[slot]) {
+      emptyCount++;
+    }
+  }
+  return emptyCount;
 }
 
 function countGoldInSlots(slots, startSlot, endSlot) {
@@ -100,7 +118,7 @@ function buildGoldReportString(counts) {
   return parts.length > 0 ? parts.join(" | ") : "0 stack (Không có vàng)";
 }
 
-async function waitForWindowOpen(botInstance, timeoutMs = 3500) {
+async function waitForWindowOpen(botInstance, timeoutMs = 4000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (botInstance.currentWindow) {
@@ -144,7 +162,13 @@ function createBot() {
   let lastLoginTime = 0;
   let isMoving = false;
   let isCheckingGold = false;
+  let isExchangingGold = false;
 
+  bot.on("windowOpen", (window) => {
+    window.requiresConfirmation = false;
+  });
+
+  // Bấm vào ô tay cầm phụ (Slot 45) rồi bấm lại để cưỡi thú cưỡi
   async function equipAndMountOffhand() {
     if (!bot || !bot.inventory) return;
 
@@ -170,10 +194,72 @@ function createBot() {
     }
   }
 
+  // Kiểm tra nếu túi đồ đầy vàng -> gõ /doivang và chuột trái 2 lần vào Slot 14
+  async function checkAndExchangeGoldIfFull() {
+    if (!bot || !bot.inventory || isExchangingGold) return false;
+
+    const emptySlots = getEmptyInventorySlots(bot);
+    const invGold = countGoldInSlots(bot.inventory.slots, 9, 45);
+
+    if (emptySlots > MIN_FREE_SLOTS_TO_EXCHANGE || invGold.totalAllGold < MIN_GOLD_COUNT_TO_EXCHANGE) {
+      return false;
+    }
+
+    while ((isMoving || isCheckingGold) && bot) {
+      await sleep(300);
+    }
+    if (!bot) return false;
+
+    isExchangingGold = true;
+    try {
+      log(
+        `[ĐỔI VÀNG] Túi đồ đầy vàng (Còn ${emptySlots}/36 ô trống, Tổng: ${formatStackText(invGold.totalAllGold)}). Đang gửi lệnh ${EXCHANGE_GOLD_COMMAND}...`
+      );
+
+      if (bot.currentWindow) {
+        try { bot.closeWindow(bot.currentWindow); } catch (e) {}
+        await sleep(350);
+      }
+
+      bot.chat(EXCHANGE_GOLD_COMMAND);
+      const win = await waitForWindowOpen(bot, 4000);
+      if (!win) {
+        log(`[ĐỔI VÀNG] Không thấy bảng ${EXCHANGE_GOLD_COMMAND} mở lên!`);
+        return false;
+      }
+
+      win.requiresConfirmation = false;
+      await sleep(500); // Chờ các vật phẩm trong bảng Trạm Quy Đổi Vàng tải xong
+
+      for (let i = 1; i <= EXCHANGE_CLICK_TIMES; i++) {
+        if (!bot || !bot.currentWindow) break;
+        win.requiresConfirmation = false;
+        await bot.clickWindow(EXCHANGE_GOLD_SLOT, 0, 0); // Chuột trái vào Slot 14
+        log(`[ĐỔI VÀNG] Đã bấm chuột trái lần ${i}/${EXCHANGE_CLICK_TIMES} vào Slot ${EXCHANGE_GOLD_SLOT}.`);
+        await sleep(600);
+      }
+
+      if (bot && bot.currentWindow) {
+        try { bot.closeWindow(bot.currentWindow); } catch (e) {}
+      }
+      await sleep(400);
+
+      const newEmpty = getEmptyInventorySlots(bot);
+      log(`[ĐỔI VÀNG] Hoàn tất! Số ô trống sau khi đổi: ${newEmpty}/36.`);
+      return true;
+    } catch (err) {
+      log(`[ĐỔI VÀNG] Lỗi: ${err.message}`);
+      return false;
+    } finally {
+      isExchangingGold = false;
+    }
+  }
+
+  // Kiểm tra số stack vàng định kỳ mỗi 5 phút
   async function checkGoldInventory() {
     if (!bot || !bot.inventory || isCheckingGold) return;
 
-    while (isMoving && bot) {
+    while ((isMoving || isExchangingGold) && bot) {
       await sleep(300);
     }
     if (!bot) return;
@@ -222,6 +308,9 @@ function createBot() {
     } finally {
       isCheckingGold = false;
     }
+
+    // Sau khi kiểm tra xong, nếu thấy đầy vàng thì đổi luôn
+    await checkAndExchangeGoldIfFull();
   }
 
   async function holdDirection(controlName, label) {
@@ -235,7 +324,7 @@ function createBot() {
   }
 
   async function runMovementCycle() {
-    if (!bot || !bot.entity || isMoving || isCheckingGold) return;
+    if (!bot || !bot.entity || isMoving || isCheckingGold || isExchangingGold) return;
     isMoving = true;
 
     try {
@@ -251,6 +340,9 @@ function createBot() {
       if (bot) bot.clearControlStates();
       isMoving = false;
     }
+
+    // Kiểm tra ngay sau mỗi lượt di chuyển 1 phút: nếu túi đầy vàng thì mở /doivang luôn
+    await checkAndExchangeGoldIfFull();
   }
 
   async function startMainWorkflow() {
